@@ -1,0 +1,1254 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>暗黑迷宫 · 逃离信号塔</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; background: #050810; }
+  body { font-family: monospace; user-select: none; touch-action: none; -webkit-user-select: none; }
+  canvas { display: block; }
+  .hud {
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+    color: #1a2a3a; font-size: 12px; letter-spacing: 1.5px;
+    pointer-events: none; z-index: 10; white-space: nowrap;
+    background: rgba(5,8,16,0.85); padding: 6px 16px; border-radius: 20px;
+    border: 1px solid #0f1a2a; max-width: 90vw; overflow: hidden; text-overflow: ellipsis;
+  }
+  .hud em { color: #3a5a7a; font-style: normal; }
+  .timer {
+    position: fixed; top: 16px; left: 16px; z-index: 10;
+    color: #2a4a6a; font-size: 13px; letter-spacing: 2px;
+    pointer-events: none; font-family: monospace;
+  }
+  .overlay {
+    position: fixed; inset: 0; z-index: 100;
+    display: none; align-items: center; justify-content: center;
+    flex-direction: column; gap: 24px;
+    background: rgba(5, 8, 16, 0.92);
+    animation: fadeIn 0.8s ease;
+  }
+  .overlay.on { display: flex; }
+  @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+  .overlay h1 {
+    color: #ffffff; font-size: 64px; letter-spacing: 16px;
+    font-weight: normal; text-shadow: 0 0 60px #ffffffaa;
+  }
+  .overlay.death h1 {
+    color: #ff5a6a; font-size: 64px; letter-spacing: 16px;
+    text-shadow: 0 0 60px #ff5a6aaa;
+  }
+  .overlay .time { color: #6a8aaa; font-size: 16px; letter-spacing: 4px; }
+  .overlay button {
+    background: transparent; color: #ffd780;
+    border: 1px solid #ffd78044; padding: 10px 36px;
+    font-family: monospace; font-size: 13px; letter-spacing: 4px;
+    cursor: pointer; border-radius: 24px; transition: all 0.2s;
+    margin-top: 10px;
+  }
+  .overlay button:hover { background: #ffd78011; border-color: #ffd780; box-shadow: 0 0 30px #ffd78033; }
+  .overlay.death button { color: #ff8a9a; border-color: #ff8a9a44; }
+  .overlay.death button:hover { background: #ff8a9a11; border-color: #ff8a9a; box-shadow: 0 0 30px #ff8a9a33; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="timer" id="timer">00:00</div>
+<div class="hud">滑动/方向键移动 <em>·</em> 300 格外信号丢失 <em>·</em> 小心陷阱</div>
+
+<div class="overlay" id="overlay">
+  <h1 id="overlayTitle">逃 离</h1>
+  <div class="time" id="finalTime"></div>
+  <button id="restartBtn">再 来 一 次</button>
+</div>
+
+<audio id="bgm" src="bgm.mp3" loop preload="auto"></audio>
+<audio id="runBgm" src="run.mp3" preload="auto"></audio>
+
+<script>
+(function(){
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  let W, H;
+
+  // ---------- 参数 ----------
+  let CELL = 28;
+  const MIN_CELL = 8;
+  const MAX_CELL = 56;
+
+  const WALL_THICK = 1;
+
+  const BASE_VISION = 6.5;
+  const MAX_VISION = 19;
+  const REGEN_DISTANCE = BASE_VISION * 3;
+
+  const SIGNAL_RANGE = 300;
+  const SIGNAL_TOWER_DIST = 300;
+  const NEAR_DIST = 20;
+  const WARM_START = 200;
+
+  const TRAP_SPACING = 50;
+  const MONSTER_SPAWN_DIST = 5;
+  const MONSTER_SPEED = 1.5;
+  const CHASE_DURATION = 30000;
+  const SPAWN_SAFE_RADIUS = 20;
+
+  // 音量
+  const BGM_VOLUME = 0.4;
+  const RUN_VOLUME = 0.8;
+
+  // ---------- 状态 ----------
+  let offsetX = 0, offsetY = 0;
+  let velX = 0, velY = 0;
+  let manualDragUntil = 0;
+
+  let playerX = 0, playerY = 0;
+  let towerX = 0, towerY = 0;
+  let exitFound = false;
+  let dead = false;
+
+  let gameStartTime = 0;
+  let finalTimeMs = 0;
+
+  let winAnim = null;
+
+  let traps = new Set();
+  let monster = null;
+  let chaseStartTime = 0;
+  let chaseActive = false;
+  let exclamationActive = false;
+
+  // 音频
+  const bgm = document.getElementById('bgm');
+  const runBgm = document.getElementById('runBgm');
+  let bgmPlaying = false;
+  let runBgmPlaying = false;
+  let runBgmFadeTimer = null;
+  let bgmFadeTimer = null;
+  let audioUnlocked = false;
+
+  // 长按加速
+  let holdTimer = 0;
+  const HOLD_DELAY = 220;
+  const FAST_INTERVAL = 120;
+  let lastMoveTime = 0;
+  let moveDir = null;
+
+  // 滑动
+  const SWIPE_THRESHOLD = 40;
+  const SWIPE_COOLDOWN = 150;
+  let pointerDown = false;
+  let pointerStartX = 0, pointerStartY = 0;
+  let pointerCurrentX = 0, pointerCurrentY = 0;
+  let swipeAccumX = 0, swipeAccumY = 0;
+  let lastSwipeTime = 0;
+  let dragMode = false;
+  let dragStartOffsetX = 0, dragStartOffsetY = 0;
+  let isTouch = false;
+
+  let noiseIntensity = 0;
+  let lastNoiseUpdate = 0;
+
+  let dotVisible = false;
+  let dotNextToggle = 0;
+
+  // ---------- 随机种子 ----------
+  let GLOBAL_SEED = Math.floor(Math.random() * 0xFFFFFFFF);
+
+  function mulberry32(a) {
+    return function() {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      let t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+  function hashCode(str) {
+    let h = 0;
+    for (let i = 0; i < str.length; i++) {
+      h = (h << 5) - h + str.charCodeAt(i);
+      h |= 0;
+    }
+    return h;
+  }
+
+  // ================================================================
+  // 墙的双向一致性
+  // ================================================================
+  let edgeCache = new Map();
+  let regionCache = new Map();
+  const REGION_SIZE = 11;
+
+  function getRegion(rx, ry) {
+    const key = rx + ',' + ry;
+    if (regionCache.has(key)) return regionCache.get(key);
+
+    const seed = GLOBAL_SEED + hashCode(key) * 7919;
+    const rand = mulberry32(seed);
+
+    const SIZE = REGION_SIZE;
+    const grid = [];
+    for (let y = 0; y < SIZE; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        grid.push({ x, y, visited: false, walls: [true, true, true, true] });
+      }
+    }
+
+    const stack = [];
+    const start = grid[0];
+    start.visited = true;
+    stack.push(start);
+
+    const DIRS = [
+      { dx: 0, dy: -1, wall: 0, opposite: 2 },
+      { dx: 1, dy: 0,  wall: 1, opposite: 3 },
+      { dx: 0, dy: 1,  wall: 2, opposite: 0 },
+      { dx: -1, dy: 0, wall: 3, opposite: 1 }
+    ];
+    let lastDir = -1;
+    const INERTIA = 0.35;
+
+    while (stack.length > 0) {
+      const cell = stack[stack.length - 1];
+      const unvisited = [];
+      for (let d = 0; d < 4; d++) {
+        const dir = DIRS[d];
+        const nx = cell.x + dir.dx;
+        const ny = cell.y + dir.dy;
+        if (nx < 0 || nx >= SIZE || ny < 0 || ny >= SIZE) continue;
+        const n = grid[ny * SIZE + nx];
+        if (!n.visited) unvisited.push({ cell: n, dirIndex: d, dir });
+      }
+      if (unvisited.length > 0) {
+        let pick;
+        if (lastDir !== -1 && rand() < INERTIA) {
+          pick = unvisited.find(u => u.dirIndex === lastDir);
+        }
+        if (!pick) pick = unvisited[Math.floor(rand() * unvisited.length)];
+        cell.walls[pick.dir.wall] = false;
+        pick.cell.walls[pick.dir.opposite] = false;
+        pick.cell.visited = true;
+        stack.push(pick.cell);
+        lastDir = pick.dirIndex;
+      } else {
+        stack.pop();
+        lastDir = -1;
+      }
+    }
+
+    const boundaryOpen = { top: [], bottom: [], left: [], right: [] };
+    for (let i = 0; i < SIZE; i++) {
+      boundaryOpen.top.push(rand() < 0.4);
+      boundaryOpen.bottom.push(rand() < 0.4);
+      boundaryOpen.left.push(rand() < 0.4);
+      boundaryOpen.right.push(rand() < 0.4);
+    }
+
+    const region = { grid, boundaryOpen, size: SIZE, seed };
+    regionCache.set(key, region);
+    return region;
+  }
+
+  function hasWall(cx, cy, dir) {
+    let edgeKey, nx, ny;
+    if (dir === 0) {
+      nx = cx; ny = cy - 1;
+      edgeKey = 'H,' + cx + ',' + cy;
+    } else if (dir === 1) {
+      nx = cx + 1; ny = cy;
+      edgeKey = 'V,' + cx + ',' + cy;
+    } else if (dir === 2) {
+      nx = cx; ny = cy + 1;
+      edgeKey = 'H,' + cx + ',' + (cy + 1);
+    } else {
+      nx = cx - 1; ny = cy;
+      edgeKey = 'V,' + (cx - 1) + ',' + cy;
+    }
+
+    if (edgeCache.has(edgeKey)) return edgeCache.get(edgeKey);
+
+    let wall;
+    const rx1 = Math.floor(cx / REGION_SIZE);
+    const ry1 = Math.floor(cy / REGION_SIZE);
+    const rx2 = Math.floor(nx / REGION_SIZE);
+    const ry2 = Math.floor(ny / REGION_SIZE);
+
+    if (rx1 === rx2 && ry1 === ry2) {
+      const region = getRegion(rx1, ry1);
+      const lx = ((cx % REGION_SIZE) + REGION_SIZE) % REGION_SIZE;
+      const ly = ((cy % REGION_SIZE) + REGION_SIZE) % REGION_SIZE;
+      const cell = region.grid[ly * REGION_SIZE + lx];
+      wall = cell.walls[dir];
+    } else {
+      if (dir === 1) {
+        const region = getRegion(rx1, ry1);
+        const ly = ((cy % REGION_SIZE) + REGION_SIZE) % REGION_SIZE;
+        wall = !region.boundaryOpen.right[ly];
+      } else if (dir === 3) {
+        const region = getRegion(rx2, ry2);
+        const ly = ((cy % REGION_SIZE) + REGION_SIZE) % REGION_SIZE;
+        wall = !region.boundaryOpen.right[ly];
+      } else if (dir === 0) {
+        const region = getRegion(rx2, ry2);
+        const lx = ((cx % REGION_SIZE) + REGION_SIZE) % REGION_SIZE;
+        wall = !region.boundaryOpen.bottom[lx];
+      } else if (dir === 2) {
+        const region = getRegion(rx1, ry1);
+        const lx = ((cx % REGION_SIZE) + REGION_SIZE) % REGION_SIZE;
+        wall = !region.boundaryOpen.bottom[lx];
+      }
+    }
+
+    edgeCache.set(edgeKey, wall);
+    return wall;
+  }
+
+  function cleanupFarRegions() {
+    const activeRegions = new Set();
+    const targets = [{x: playerX, y: playerY}, {x: towerX, y: towerY}];
+    for (const t of targets) {
+      const trx = Math.floor(t.x / REGION_SIZE);
+      const try_ = Math.floor(t.y / REGION_SIZE);
+      const range = Math.ceil(REGEN_DISTANCE / REGION_SIZE) + 1;
+      for (let dx = -range; dx <= range; dx++) {
+        for (let dy = -range; dy <= range; dy++) {
+          activeRegions.add((trx + dx) + ',' + (try_ + dy));
+        }
+      }
+    }
+    for (const [key] of regionCache) {
+      if (!activeRegions.has(key)) regionCache.delete(key);
+    }
+    for (const [edgeKey] of edgeCache) {
+      const parts = edgeKey.split(',');
+      const type = parts[0];
+      const ex = parseInt(parts[1]);
+      const ey = parseInt(parts[2]);
+      let rx1, ry1, rx2, ry2;
+      if (type === 'V') {
+        rx1 = Math.floor(ex / REGION_SIZE);
+        ry1 = Math.floor(ey / REGION_SIZE);
+        rx2 = Math.floor((ex + 1) / REGION_SIZE);
+        ry2 = ry1;
+      } else {
+        rx1 = Math.floor(ex / REGION_SIZE);
+        ry1 = Math.floor((ey - 1) / REGION_SIZE);
+        rx2 = rx1;
+        ry2 = Math.floor(ey / REGION_SIZE);
+      }
+      const k1 = rx1 + ',' + ry1;
+      const k2 = rx2 + ',' + ry2;
+      if (!regionCache.has(k1) && !regionCache.has(k2)) {
+        edgeCache.delete(edgeKey);
+      }
+    }
+  }
+
+  // ---------- BFS 寻路 ----------
+  function bfsPath(sx, sy, tx, ty, maxSteps) {
+    const key = (x, y) => x + ',' + y;
+    const queue = [{ x: sx, y: sy }];
+    const visited = new Set([key(sx, sy)]);
+    const parent = new Map();
+    let steps = 0;
+    while (queue.length > 0 && steps < maxSteps) {
+      const cur = queue.shift();
+      steps++;
+      if (cur.x === tx && cur.y === ty) {
+        const path = [];
+        let node = cur;
+        while (node) {
+          path.unshift({ x: node.x, y: node.y });
+          const pk = key(node.x, node.y);
+          node = parent.get(pk) || null;
+        }
+        return path;
+      }
+      for (let d = 0; d < 4; d++) {
+        if (hasWall(cur.x, cur.y, d)) continue;
+        let nx = cur.x, ny = cur.y;
+        if (d === 0) ny--;
+        else if (d === 1) nx++;
+        else if (d === 2) ny++;
+        else if (d === 3) nx--;
+        const nk = key(nx, ny);
+        if (visited.has(nk)) continue;
+        visited.add(nk);
+        parent.set(nk, cur);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+    return null;
+  }
+
+  // ---------- 陷阱生成 ----------
+  function generateTrapsAround(cx, cy, radius) {
+    const count = Math.max(1, Math.round((radius * radius * 3.14) / TRAP_SPACING));
+    const rng = mulberry32(GLOBAL_SEED + hashCode('trap' + cx + ',' + cy) * 7919);
+    for (let i = 0; i < count; i++) {
+      const angle = rng() * Math.PI * 2;
+      const r = Math.sqrt(rng()) * radius;
+      const tx = Math.round(cx + Math.cos(angle) * r);
+      const ty = Math.round(cy + Math.sin(angle) * r);
+      if (tx === 0 && ty === 0) continue;
+      if (tx === towerX && ty === towerY) continue;
+      if (Math.hypot(tx, ty) < SPAWN_SAFE_RADIUS) continue;
+      if (traps.has(tx + ',' + ty)) continue;
+      traps.add(tx + ',' + ty);
+  }
+}
+
+  function ensureTrapsAroundPlayer() {
+    const ringRadius = 60;
+    const key = Math.floor(playerX / ringRadius) + ',' + Math.floor(playerY / ringRadius);
+    if (ensureTrapsAroundPlayer._lastKey === key) return;
+    ensureTrapsAroundPlayer._lastKey = key;
+    const cx = Math.floor(playerX / ringRadius) * ringRadius + ringRadius / 2;
+    const cy = Math.floor(playerY / ringRadius) * ringRadius + ringRadius / 2;
+    generateTrapsAround(cx, cy, ringRadius);
+  }
+
+  // ---------- 怪物生成 ----------
+  function spawnMonster() {
+    const candidates = [];
+    const queue = [{ x: playerX, y: playerY, dist: 0 }];
+    const visited = new Set([playerX + ',' + playerY]);
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (cur.dist >= MONSTER_SPAWN_DIST) {
+        candidates.push({ x: cur.x, y: cur.y });
+        continue;
+      }
+      for (let d = 0; d < 4; d++) {
+        if (hasWall(cur.x, cur.y, d)) continue;
+        let nx = cur.x, ny = cur.y;
+        if (d === 0) ny--;
+        else if (d === 1) nx++;
+        else if (d === 2) ny++;
+        else if (d === 3) nx--;
+        const k = nx + ',' + ny;
+        if (visited.has(k)) continue;
+        visited.add(k);
+        queue.push({ x: nx, y: ny, dist: cur.dist + 1 });
+      }
+    }
+    if (candidates.length === 0) {
+      for (let d = 0; d < 4; d++) {
+        if (hasWall(playerX, playerY, d)) continue;
+        let nx = playerX, ny = playerY;
+        if (d === 0) ny--;
+        else if (d === 1) nx++;
+        else if (d === 2) ny++;
+        else if (d === 3) nx--;
+        candidates.push({ x: nx, y: ny });
+      }
+    }
+    if (candidates.length === 0) return;
+    const pick = candidates[Math.floor(Math.random() * candidates.length)];
+    monster = {
+      x: pick.x,
+      y: pick.y,
+      nextMoveTime: performance.now() + 1000,
+      pulse: 0
+    };
+  }
+
+  // ---------- 音乐控制 ----------
+
+  // 常驻 bgm：淡入
+  function startBgm(fadeIn) {
+    if (!bgm) return;
+    if (bgmPlaying) return;
+    bgmPlaying = true;
+    if (bgmFadeTimer) { clearInterval(bgmFadeTimer); bgmFadeTimer = null; }
+
+    bgm.volume = 0;
+    bgm.currentTime = 0;
+    const p = bgm.play();
+    if (p !== undefined) p.catch(() => {});
+
+    if (fadeIn) {
+      let v = 0;
+      bgmFadeTimer = setInterval(() => {
+        v += 0.04;
+        if (v >= BGM_VOLUME) {
+          v = BGM_VOLUME;
+          clearInterval(bgmFadeTimer);
+          bgmFadeTimer = null;
+        }
+        bgm.volume = v;
+      }, 30);
+    } else {
+      bgm.volume = BGM_VOLUME;
+    }
+  }
+
+  // 常驻 bgm：淡出暂停
+  function stopBgm(fadeOut, cb) {
+    if (!bgm || !bgmPlaying) { if (cb) cb(); return; }
+    if (bgmFadeTimer) { clearInterval(bgmFadeTimer); bgmFadeTimer = null; }
+
+    if (fadeOut) {
+      const startVol = bgm.volume;
+      const startTime = performance.now();
+      const dur = 800;
+      bgmFadeTimer = setInterval(() => {
+        const elapsed = performance.now() - startTime;
+        const p = Math.min(1, elapsed / dur);
+        bgm.volume = Math.max(0, startVol * (1 - p));
+        if (p >= 1) {
+          clearInterval(bgmFadeTimer);
+          bgmFadeTimer = null;
+          bgm.pause();
+          bgm.currentTime = 0;
+          bgm.volume = BGM_VOLUME;
+          bgmPlaying = false;
+          if (cb) cb();
+        }
+      }, 30);
+    } else {
+      bgm.pause();
+      bgm.currentTime = 0;
+      bgm.volume = BGM_VOLUME;
+      bgmPlaying = false;
+      if (cb) cb();
+    }
+  }
+
+  // run.mp3：淡入
+  function startRunBgm() {
+    if (!runBgm) return;
+    if (runBgmPlaying) return;
+    runBgmPlaying = true;
+    if (runBgmFadeTimer) { clearInterval(runBgmFadeTimer); runBgmFadeTimer = null; }
+
+    runBgm.volume = 0;
+    runBgm.currentTime = 0;
+    const p = runBgm.play();
+    if (p !== undefined) p.catch(() => {});
+
+    let v = 0;
+    runBgmFadeTimer = setInterval(() => {
+      v += 0.05;
+      if (v >= RUN_VOLUME) {
+        v = RUN_VOLUME;
+        clearInterval(runBgmFadeTimer);
+        runBgmFadeTimer = null;
+      }
+      runBgm.volume = v;
+    }, 25);
+  }
+
+  // run.mp3：2 秒淡出
+  function stopRunBgm() {
+    if (!runBgm || !runBgmPlaying) return;
+    if (runBgmFadeTimer) { clearInterval(runBgmFadeTimer); runBgmFadeTimer = null; }
+    const startVol = runBgm.volume;
+    const startTime = performance.now();
+    const dur = 2000;
+    runBgmFadeTimer = setInterval(() => {
+      const elapsed = performance.now() - startTime;
+      const p = Math.min(1, elapsed / dur);
+      runBgm.volume = Math.max(0, startVol * (1 - p));
+      if (p >= 1) {
+        clearInterval(runBgmFadeTimer);
+        runBgmFadeTimer = null;
+        runBgm.pause();
+        runBgm.currentTime = 0;
+        runBgm.volume = RUN_VOLUME;
+        runBgmPlaying = false;
+      }
+    }, 30);
+  }
+
+  // ---------- 陷阱触发 ----------
+  function checkTrap() {
+    if (exitFound || dead || chaseActive) return;
+    const k = playerX + ',' + playerY;
+    if (!traps.has(k)) return;
+    traps.delete(k);
+
+    chaseActive = true;
+    chaseStartTime = performance.now();
+    exclamationActive = true;
+    spawnMonster();
+
+    // 暂停 bgm，播放 run
+    stopBgm(true, () => {});
+    startRunBgm();
+  }
+
+  // ---------- 怪物更新 ----------
+  function updateMonster() {
+    if (!chaseActive || !monster) return;
+    const now = performance.now();
+
+    if (now - chaseStartTime > CHASE_DURATION) {
+      chaseActive = false;
+      monster = null;
+      exclamationActive = false;
+      stopRunBgm();
+      // 恢复 bgm
+      startBgm(true);
+      return;
+    }
+
+    if (now >= monster.nextMoveTime) {
+      monster.nextMoveTime = now + 1000 / MONSTER_SPEED;
+      const path = bfsPath(monster.x, monster.y, playerX, playerY, 400);
+      if (path && path.length > 1) {
+        const next = path[1];
+        monster.x = next.x;
+        monster.y = next.y;
+      }
+      if (monster.x === playerX && monster.y === playerY) {
+        triggerDeath();
+      }
+    }
+    monster.pulse = 0.5 + 0.5 * Math.sin(now / 200);
+  }
+
+  // ---------- 死亡 ----------
+  function triggerDeath() {
+    if (dead || exitFound) return;
+    dead = true;
+    finalTimeMs = performance.now() - gameStartTime;
+    chaseActive = false;
+    monster = null;
+    exclamationActive = false;
+    stopRunBgm();
+    // 死亡后 bgm 也停
+    stopBgm(false);
+
+    const overlay = document.getElementById('overlay');
+    overlay.classList.add('on');
+    overlay.classList.add('death');
+    document.getElementById('overlayTitle').textContent = '死 亡';
+    document.getElementById('finalTime').textContent = '用时 ' + formatTime(finalTimeMs);
+  }
+
+  // ---------- 找到信号塔 ----------
+  function checkTower() {
+    if (exitFound || dead) return;
+    if (playerX === towerX && playerY === towerY) {
+      exitFound = true;
+      moveDir = null;
+      finalTimeMs = performance.now() - gameStartTime;
+      winAnim = {
+        startTime: performance.now(),
+        duration: 2000
+      };
+      if (chaseActive) {
+        chaseActive = false;
+        monster = null;
+        exclamationActive = false;
+        stopRunBgm();
+        startBgm(true);
+      }
+      setTimeout(() => {
+        const overlay = document.getElementById('overlay');
+        overlay.classList.remove('death');
+        overlay.classList.add('on');
+        document.getElementById('overlayTitle').textContent = '逃 离';
+        document.getElementById('finalTime').textContent = '用时 ' + formatTime(finalTimeMs);
+      }, 2200);
+    }
+  }
+
+  // ---------- 玩家移动 ----------
+  function movePlayer(dx, dy) {
+    if (exitFound || dead) return;
+    let dirIndex = -1;
+    if (dx === 0 && dy === -1) dirIndex = 0;
+    else if (dx === 1 && dy === 0) dirIndex = 1;
+    else if (dx === 0 && dy === 1) dirIndex = 2;
+    else if (dx === -1 && dy === 0) dirIndex = 3;
+    if (dirIndex === -1) return;
+    if (hasWall(playerX, playerY, dirIndex)) return;
+
+    playerX += dx;
+    playerY += dy;
+    cleanupFarRegions();
+    ensureTrapsAroundPlayer();
+    checkTrap();
+    checkTower();
+    if (chaseActive && monster && monster.x === playerX && monster.y === playerY) {
+      triggerDeath();
+    }
+  }
+
+  // ---------- 键盘 ----------
+  window.addEventListener('keydown', (e) => {
+    if (exitFound || dead) return;
+    let dir = null;
+    if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') { e.preventDefault(); dir = 'up'; }
+    if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') { e.preventDefault(); dir = 'down'; }
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { e.preventDefault(); dir = 'left'; }
+    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { e.preventDefault(); dir = 'right'; }
+    if (!dir) return;
+    if (!e.repeat) {
+      holdTimer = performance.now();
+      lastMoveTime = performance.now();
+      moveDir = dir;
+      if (dir === 'up') movePlayer(0, -1);
+      if (dir === 'down') movePlayer(0, 1);
+      if (dir === 'left') movePlayer(-1, 0);
+      if (dir === 'right') movePlayer(1, 0);
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    let dir = null;
+    if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') dir = 'up';
+    if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') dir = 'down';
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') dir = 'left';
+    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') dir = 'right';
+    if (!dir) return;
+    if (moveDir === dir) moveDir = null;
+  });
+
+  // ---------- 滑动 ----------
+  canvas.addEventListener('pointerdown', (e) => {
+    if (exitFound || dead) return;
+    e.preventDefault();
+    isTouch = e.pointerType === 'touch';
+    pointerDown = true;
+    pointerStartX = e.clientX;
+    pointerStartY = e.clientY;
+    pointerCurrentX = e.clientX;
+    pointerCurrentY = e.clientY;
+    swipeAccumX = 0;
+    swipeAccumY = 0;
+    dragMode = false;
+    dragStartOffsetX = offsetX;
+    dragStartOffsetY = offsetY;
+    manualDragUntil = performance.now() + 300;
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!pointerDown || exitFound || dead) return;
+    e.preventDefault();
+    const dx = e.clientX - pointerCurrentX;
+    const dy = e.clientY - pointerCurrentY;
+    pointerCurrentX = e.clientX;
+    pointerCurrentY = e.clientY;
+    swipeAccumX += dx;
+    swipeAccumY += dy;
+    const now = performance.now();
+    const absX = Math.abs(swipeAccumX);
+    const absY = Math.abs(swipeAccumY);
+    if (now - lastSwipeTime < SWIPE_COOLDOWN) return;
+    if (Math.max(absX, absY) >= SWIPE_THRESHOLD) {
+      let dir;
+      if (absX > absY) dir = swipeAccumX > 0 ? 'right' : 'left';
+      else dir = swipeAccumY > 0 ? 'down' : 'up';
+      if (dir === 'up') movePlayer(0, -1);
+      if (dir === 'down') movePlayer(0, 1);
+      if (dir === 'left') movePlayer(-1, 0);
+      if (dir === 'right') movePlayer(1, 0);
+      moveDir = dir;
+      holdTimer = now;
+      lastMoveTime = now;
+      lastSwipeTime = now;
+      swipeAccumX = 0;
+      swipeAccumY = 0;
+    }
+    if (!isTouch) {
+      const totalDrag = Math.hypot(pointerCurrentX - pointerStartX, pointerCurrentY - pointerStartY);
+      if (totalDrag > 40 && !dragMode) {
+        dragMode = true;
+        offsetX = dragStartOffsetX + (pointerCurrentX - pointerStartX);
+        offsetY = dragStartOffsetY + (pointerCurrentY - pointerStartY);
+        manualDragUntil = performance.now() + 800;
+      } else if (dragMode) {
+        offsetX = dragStartOffsetX + (pointerCurrentX - pointerStartX);
+        offsetY = dragStartOffsetY + (pointerCurrentY - pointerStartY);
+        manualDragUntil = performance.now() + 800;
+      }
+    }
+  });
+  function endPointer() {
+    if (!pointerDown) return;
+    pointerDown = false;
+    if (moveDir) moveDir = null;
+    dragMode = false;
+    manualDragUntil = performance.now() + 800;
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('pointerleave', endPointer);
+
+  // ---------- 滚轮 ----------
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const oldCell = CELL;
+    const factor = e.deltaY > 0 ? 0.9 : 1.1;
+    let newCell = CELL * factor;
+    newCell = Math.max(MIN_CELL, Math.min(MAX_CELL, newCell));
+    if (newCell === oldCell) return;
+    const mouseX = e.clientX;
+    const mouseY = e.clientY;
+    const worldX = (mouseX - offsetX) / oldCell;
+    const worldY = (mouseY - offsetY) / oldCell;
+    CELL = newCell;
+    offsetX = mouseX - worldX * CELL;
+    offsetY = mouseY - worldY * CELL;
+    manualDragUntil = performance.now() + 800;
+  }, { passive: false });
+
+  // ---------- 长按加速 ----------
+  function processHold() {
+    if (!moveDir || exitFound || dead) return;
+    const now = performance.now();
+    if (now - holdTimer > HOLD_DELAY) {
+      if (now - lastMoveTime > FAST_INTERVAL) {
+        lastMoveTime = now;
+        if (moveDir === 'up') movePlayer(0, -1);
+        if (moveDir === 'down') movePlayer(0, 1);
+        if (moveDir === 'left') movePlayer(-1, 0);
+        if (moveDir === 'right') movePlayer(1, 0);
+      }
+    }
+  }
+
+  function resize() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = W;
+    canvas.height = H;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function lerpColor(c1, c2, t) {
+    t = Math.max(0, Math.min(1, t));
+    return [
+      Math.round(c1[0] + (c2[0] - c1[0]) * t),
+      Math.round(c1[1] + (c2[1] - c1[1]) * t),
+      Math.round(c1[2] + (c2[2] - c1[2]) * t)
+    ];
+  }
+
+  function formatTime(ms) {
+    const total = Math.floor(ms / 1000);
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }
+
+  // ---------- 绘制 ----------
+  function draw() {
+    const now = performance.now();
+    const dist = Math.hypot(towerX - playerX, towerY - playerY);
+    const inSignal = dist <= SIGNAL_RANGE;
+    const nearTower = dist <= NEAR_DIST;
+
+    let visionRadius = BASE_VISION;
+    if (inSignal && !exitFound) {
+      const t = 1 - dist / SIGNAL_RANGE;
+      const eased = Math.pow(t, 1.6);
+      visionRadius = BASE_VISION + (MAX_VISION - BASE_VISION) * eased;
+    } else if (exitFound) {
+      visionRadius = MAX_VISION;
+    }
+
+    let warmT = 0;
+    if (dist < WARM_START) {
+      warmT = 1 - dist / WARM_START;
+      warmT = Math.pow(warmT, 1.0);
+    }
+    if (exitFound) warmT = 1;
+
+    const bg = lerpColor([5, 8, 16], [28, 16, 8], warmT);
+    ctx.fillStyle = `rgb(${bg[0]},${bg[1]},${bg[2]})`;
+    ctx.fillRect(0, 0, W, H);
+
+    if (!pointerDown) {
+      offsetX += velX;
+      offsetY += velY;
+      velX *= 0.92;
+      velY *= 0.92;
+      if (Math.abs(velX) < 0.1) velX = 0;
+      if (Math.abs(velY) < 0.1) velY = 0;
+    }
+    if (!pointerDown && now > manualDragUntil) {
+      const targetOffsetX = W / 2 - (playerX * CELL + CELL / 2);
+      const targetOffsetY = H / 2 - (playerY * CELL + CELL / 2);
+      offsetX += (targetOffsetX - offsetX) * 0.12;
+      offsetY += (targetOffsetY - offsetY) * 0.12;
+    }
+
+    const playerScreenX = playerX * CELL + offsetX + CELL / 2;
+    const playerScreenY = playerY * CELL + offsetY + CELL / 2;
+
+    const leftWorld = -offsetX;
+    const topWorld = -offsetY;
+    const rightWorld = leftWorld + W;
+    const bottomWorld = topWorld + H;
+
+    const startCx = Math.floor(leftWorld / CELL) - 1;
+    const endCx = Math.ceil(rightWorld / CELL) + 1;
+    const startCy = Math.floor(topWorld / CELL) - 1;
+    const endCy = Math.ceil(bottomWorld / CELL) + 1;
+
+    const coldWall = [42, 74, 106];
+    const midWall = [120, 90, 50];
+    const warmWall = [255, 215, 128];
+    let wallRGB;
+    if (warmT < 0.5) wallRGB = lerpColor(coldWall, midWall, warmT / 0.5);
+    else wallRGB = lerpColor(midWall, warmWall, (warmT - 0.5) / 0.5);
+    const wallColor = `rgb(${wallRGB[0]},${wallRGB[1]},${wallRGB[2]})`;
+
+    const coldPath = [10, 18, 32];
+    const midPath = [80, 50, 25];
+    const warmPath = [200, 112, 32];
+    let pathRGB;
+    if (warmT < 0.5) pathRGB = lerpColor(coldPath, midPath, warmT / 0.5);
+    else pathRGB = lerpColor(midPath, warmPath, (warmT - 0.5) / 0.5);
+    const pathColor = `rgb(${pathRGB[0]},${pathRGB[1]},${pathRGB[2]})`;
+
+    ctx.lineCap = 'butt';
+    const visRange = visionRadius + 1.5;
+
+    let litSet = null;
+    let winProgress = 0;
+    if (winAnim) {
+      winProgress = Math.min(1, (now - winAnim.startTime) / winAnim.duration);
+      const maxManhattan = Math.ceil((BASE_VISION + 10) * 2);
+      litSet = new Set();
+      for (let cy = startCy; cy <= endCy; cy++) {
+        for (let cx = startCx; cx <= endCx; cx++) {
+          const md = Math.abs(cx - towerX) + Math.abs(cy - towerY);
+          if (md <= winProgress * maxManhattan) {
+            litSet.add(cx + ',' + cy);
+          }
+        }
+      }
+    }
+
+    for (let cy = startCy; cy <= endCy; cy++) {
+      for (let cx = startCx; cx <= endCx; cx++) {
+        const dx = cx - playerX;
+        const dy = cy - playerY;
+        const distToPlayer = Math.hypot(dx, dy);
+        if (distToPlayer > visRange) continue;
+        let alpha = 1;
+        if (distToPlayer > visionRadius * 0.6) {
+          const t = (distToPlayer - visionRadius * 0.6) / (visionRadius * 0.4);
+          alpha = Math.max(0, 1 - t);
+        }
+        if (distToPlayer > visionRadius) {
+          alpha *= Math.max(0, 1 - (distToPlayer - visionRadius) / 1.5);
+        }
+        if (alpha <= 0.01) continue;
+
+        const sx = cx * CELL + offsetX;
+        const sy = cy * CELL + offsetY;
+        const isLit = litSet && litSet.has(cx + ',' + cy);
+
+        if (isLit) {
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(sx, sy, CELL, CELL);
+        } else {
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = pathColor;
+          ctx.fillRect(sx, sy, CELL, CELL);
+          ctx.strokeStyle = wallColor;
+          ctx.lineWidth = WALL_THICK;
+          if (hasWall(cx, cy, 0)) {
+            ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + CELL, sy); ctx.stroke();
+          }
+          if (hasWall(cx, cy, 1)) {
+            ctx.beginPath(); ctx.moveTo(sx + CELL, sy); ctx.lineTo(sx + CELL, sy + CELL); ctx.stroke();
+          }
+          if (hasWall(cx, cy, 2)) {
+            ctx.beginPath(); ctx.moveTo(sx, sy + CELL); ctx.lineTo(sx + CELL, sy + CELL); ctx.stroke();
+          }
+          if (hasWall(cx, cy, 3)) {
+            ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx, sy + CELL); ctx.stroke();
+          }
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    // 信号塔凹槽
+    if (inSignal || exitFound) {
+      const tx = towerX * CELL + offsetX;
+      const ty = towerY * CELL + offsetY;
+      const distToPlayerTower = Math.hypot(towerX - playerX, towerY - playerY);
+      let towerAlpha = 1;
+      if (!nearTower && !exitFound) towerAlpha = 0.12;
+      if (distToPlayerTower <= visionRadius + 1) {
+        const isLit = litSet && litSet.has(towerX + ',' + towerY);
+        if (!isLit) {
+          ctx.globalAlpha = towerAlpha;
+          const pad = CELL * 0.18;
+          const innerX = tx + pad;
+          const innerY = ty + pad;
+          const innerW = CELL - pad * 2;
+          ctx.fillStyle = '#02040a';
+          ctx.fillRect(innerX, innerY, innerW, innerW);
+          const shadowColor = lerpColor([0,0,0], [40,20,5], warmT);
+          ctx.fillStyle = `rgba(${shadowColor[0]},${shadowColor[1]},${shadowColor[2]},0.8)`;
+          ctx.fillRect(innerX, innerY, innerW, innerW * 0.15);
+          ctx.fillRect(innerX, innerY, innerW * 0.15, innerW);
+          const highlightColor = lerpColor([80,120,160], [255,200,100], warmT);
+          ctx.fillStyle = `rgba(${highlightColor[0]},${highlightColor[1]},${highlightColor[2]},0.25)`;
+          ctx.fillRect(innerX, innerY + innerW * 0.85, innerW, innerW * 0.15);
+          ctx.fillRect(innerX + innerW * 0.85, innerY, innerW * 0.15, innerW);
+          const borderColor = lerpColor([120,160,200], [255,220,150], warmT);
+          ctx.strokeStyle = `rgba(${borderColor[0]},${borderColor[1]},${borderColor[2]},0.4)`;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(innerX, innerY, innerW, innerW);
+          ctx.globalAlpha = 1;
+        }
+      }
+    }
+
+    // 噪点
+    if (!inSignal && !exitFound) {
+      if (now - lastNoiseUpdate > 80) {
+        noiseIntensity = 0.3 + Math.random() * 0.5;
+        lastNoiseUpdate = now;
+      }
+      const pixelSize = 2;
+      const count = Math.floor(W * H * 0.0006 * noiseIntensity);
+      for (let i = 0; i < count; i++) {
+        const nx = Math.random() * W;
+        const ny = Math.random() * H;
+        const brightness = Math.random() * 160 + 30;
+        ctx.fillStyle = `rgba(${brightness},${brightness + 10},${brightness + 30},${noiseIntensity * 0.7})`;
+        ctx.fillRect(nx, ny, pixelSize, pixelSize);
+      }
+      if (Math.random() < 0.02) {
+        const lineY = Math.random() * H;
+        ctx.fillStyle = `rgba(100,140,180,${noiseIntensity * 0.15})`;
+        ctx.fillRect(0, lineY, W, 1 + Math.random() * 3);
+      }
+    }
+
+    // 方向指示点
+    if (inSignal && !exitFound && dist > 0) {
+      let showDot = false;
+      let dotAlpha = 1;
+      if (dist <= 200) { showDot = true; dotAlpha = 0.9; }
+      else {
+        if (now > dotNextToggle) {
+          dotVisible = !dotVisible;
+          if (dotVisible) dotNextToggle = now + 150 + Math.random() * 200;
+          else dotNextToggle = now + 150 + Math.random() * 2000;
+        }
+        showDot = dotVisible;
+        dotAlpha = 0.6;
+      }
+      if (showDot) {
+        const ux = (towerX - playerX) / dist;
+        const uy = (towerY - playerY) / dist;
+        const edgeR = visionRadius * CELL;
+        const dotX = playerScreenX + ux * edgeR;
+        const dotY = playerScreenY + uy * edgeR;
+        ctx.globalAlpha = dotAlpha;
+        ctx.beginPath();
+        ctx.arc(dotX, dotY, 4, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffd780';
+        ctx.shadowColor = '#ffd780';
+        ctx.shadowBlur = 16;
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.beginPath();
+        ctx.arc(dotX, dotY, 8, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255,215,128,0.2)';
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // 怪物
+    if (chaseActive && monster) {
+      const mx = monster.x * CELL + offsetX;
+      const my = monster.y * CELL + offsetY;
+      const mpad = Math.max(3, CELL * 0.25);
+      const pulse = monster.pulse || 0;
+      ctx.shadowColor = '#ff2a3a';
+      ctx.shadowBlur = 16 + pulse * 10;
+      ctx.fillStyle = `rgb(${Math.round(200 + pulse * 40)}, ${Math.round(40 + pulse * 20)}, ${Math.round(50 + pulse * 20)})`;
+      ctx.fillRect(mx + mpad, my + mpad, CELL - mpad * 2, CELL - mpad * 2);
+      ctx.shadowBlur = 0;
+      const eyeY = my + CELL * 0.4;
+      ctx.fillStyle = '#ffdddd';
+      ctx.fillRect(mx + CELL * 0.3, eyeY, CELL * 0.15, CELL * 0.15);
+      ctx.fillRect(mx + CELL * 0.55, eyeY, CELL * 0.15, CELL * 0.15);
+    }
+
+    // 玩家
+    if (!winAnim && !dead) {
+      const px = playerX * CELL + offsetX;
+      const py = playerY * CELL + offsetY;
+      const pad = Math.max(3, CELL * 0.25);
+      ctx.shadowColor = '#2a9ad8';
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = '#6ad8ff';
+      ctx.fillRect(px + pad, py + pad, CELL - pad * 2, CELL - pad * 2);
+      ctx.shadowBlur = 0;
+
+      const glowRGB = lerpColor([106,216,255], [255,215,128], warmT);
+      const glowRadius = visionRadius * CELL;
+      const gradient = ctx.createRadialGradient(
+        playerScreenX, playerScreenY, CELL * 0.5,
+        playerScreenX, playerScreenY, glowRadius
+      );
+      const glowAlpha = 0.08 + warmT * 0.06;
+      gradient.addColorStop(0, `rgba(${glowRGB[0]},${glowRGB[1]},${glowRGB[2]},${glowAlpha})`);
+      gradient.addColorStop(0.6, `rgba(${glowRGB[0]},${glowRGB[1]},${glowRGB[2]},${glowAlpha * 0.4})`);
+      gradient.addColorStop(1, `rgba(${glowRGB[0]},${glowRGB[1]},${glowRGB[2]},0)`);
+      ctx.beginPath();
+      ctx.arc(playerScreenX, playerScreenY, glowRadius, 0, Math.PI * 2);
+      ctx.fillStyle = gradient;
+      ctx.fill();
+
+      if (exclamationActive) {
+        ctx.fillStyle = '#ff5a6a';
+        ctx.font = 'bold 22px monospace';
+        ctx.textAlign = 'center';
+        ctx.shadowColor = '#ff5a6a';
+        ctx.shadowBlur = 12;
+        ctx.fillText('!', px + CELL / 2, py - 6);
+        ctx.shadowBlur = 0;
+      }
+    }
+
+    if (winAnim) {
+      const p = Math.min(1, (now - winAnim.startTime) / winAnim.duration);
+      if (p >= 1) {
+        ctx.fillStyle = `rgba(255,255,255,0.85)`;
+        ctx.fillRect(0, 0, W, H);
+      }
+    }
+
+    if (!exitFound && !dead && gameStartTime > 0) {
+      const elapsed = now - gameStartTime;
+      document.getElementById('timer').textContent = formatTime(elapsed);
+    }
+  }
+
+  function animate() {
+    processHold();
+    updateMonster();
+    draw();
+    requestAnimationFrame(animate);
+  }
+
+  // ---------- 初始化 ----------
+  function initGame() {
+    exitFound = false;
+    dead = false;
+    moveDir = null;
+    holdTimer = 0;
+    lastMoveTime = 0;
+    winAnim = null;
+    noiseIntensity = 0;
+    dotVisible = false;
+    dotNextToggle = 0;
+
+    // 停止所有音频
+    if (runBgm) { runBgm.pause(); runBgm.currentTime = 0; runBgm.volume = RUN_VOLUME; }
+    if (runBgmFadeTimer) { clearInterval(runBgmFadeTimer); runBgmFadeTimer = null; }
+    if (bgm) { bgm.pause(); bgm.currentTime = 0; bgm.volume = BGM_VOLUME; }
+    if (bgmFadeTimer) { clearInterval(bgmFadeTimer); bgmFadeTimer = null; }
+    runBgmPlaying = false;
+    bgmPlaying = false;
+    chaseActive = false;
+    monster = null;
+    exclamationActive = false;
+    traps = new Set();
+    ensureTrapsAroundPlayer._lastKey = null;
+
+    GLOBAL_SEED = Math.floor(Math.random() * 0xFFFFFFFF);
+    edgeCache = new Map();
+    regionCache = new Map();
+
+    playerX = 0;
+    playerY = 0;
+
+    const angle = Math.random() * Math.PI * 2;
+    towerX = Math.round(Math.cos(angle) * SIGNAL_TOWER_DIST);
+    towerY = Math.round(Math.sin(angle) * SIGNAL_TOWER_DIST);
+
+    getRegion(0, 0);
+    getRegion(Math.floor(towerX / REGION_SIZE), Math.floor(towerY / REGION_SIZE));
+
+    offsetX = W / 2 - (playerX * CELL + CELL / 2);
+    offsetY = H / 2 - (playerY * CELL + CELL / 2);
+
+    ensureTrapsAroundPlayer();
+
+    const overlay = document.getElementById('overlay');
+    overlay.classList.remove('on');
+    overlay.classList.remove('death');
+    document.getElementById('timer').textContent = '00:00';
+
+    gameStartTime = performance.now();
+
+    // 如果音频已解锁，开始播放常驻 bgm
+    if (audioUnlocked) {
+      startBgm(false);
+    }
+  }
+
+  document.getElementById('restartBtn').addEventListener('click', () => {
+    initGame();
+  });
+
+  // ---------- 首次交互解锁音频 ----------
+  function unlockAudio() {
+    if (audioUnlocked) return;
+    audioUnlocked = true;
+    // 解锁 bgm
+    if (bgm) {
+      bgm.volume = 0.001;
+      const p = bgm.play();
+      if (p !== undefined) {
+        p.then(() => {
+          bgm.pause();
+          bgm.currentTime = 0;
+          bgm.volume = BGM_VOLUME;
+          // 解锁成功后，如果是游戏中，开始播放 bgm
+          if (!exitFound && !dead && !chaseActive) {
+            startBgm(false);
+          }
+        }).catch(() => { bgm.volume = BGM_VOLUME; });
+      } else {
+        bgm.pause();
+        bgm.currentTime = 0;
+        bgm.volume = BGM_VOLUME;
+        if (!exitFound && !dead && !chaseActive) startBgm(false);
+      }
+    }
+    // 解锁 run
+    if (runBgm) {
+      runBgm.volume = 0.001;
+      const p2 = runBgm.play();
+      if (p2 !== undefined) {
+        p2.then(() => {
+          runBgm.pause();
+          runBgm.currentTime = 0;
+          runBgm.volume = RUN_VOLUME;
+        }).catch(() => { runBgm.volume = RUN_VOLUME; });
+      } else {
+        runBgm.pause();
+        runBgm.currentTime = 0;
+        runBgm.volume = RUN_VOLUME;
+      }
+    }
+  }
+  window.addEventListener('pointerdown', unlockAudio, { once: true });
+  window.addEventListener('keydown', unlockAudio, { once: true });
+  window.addEventListener('touchstart', unlockAudio, { once: true });
+
+  initGame();
+  requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>

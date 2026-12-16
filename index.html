@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>暗黑迷宫 · 选择模式</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    overflow: hidden;
+    background: #050810;
+    font-family: monospace;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 60px;
+    min-height: 100vh;
+    background: radial-gradient(circle at 50% 30%, #0a1220, #050810 70%);
+    position: relative;
+  }
+  /* 背景轻微噪点，统一风格 */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.06'/%3E%3C/svg%3E");
+    pointer-events: none;
+    z-index: 0;
+  }
+  .title {
+    position: relative;
+    z-index: 1;
+    text-align: center;
+    margin-bottom: 10px;
+  }
+  .title h1 {
+    color: #e8e4d8;
+    font-size: 42px;
+    letter-spacing: 12px;
+    font-weight: normal;
+    text-shadow: 0 0 40px #6ad8ff33;
+  }
+  .title p {
+    color: #3a5a7a;
+    font-size: 12px;
+    letter-spacing: 4px;
+    margin-top: 12px;
+  }
+  .choices {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    gap: 32px;
+    flex-wrap: wrap;
+    justify-content: center;
+    padding: 0 20px;
+  }
+  .choice {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    text-decoration: none;
+    padding: 32px 44px;
+    border: 1px solid #1a2a3a;
+    border-radius: 16px;
+    background: rgba(10, 18, 32, 0.6);
+    transition: all 0.25s ease;
+    min-width: 160px;
+  }
+  .choice:hover {
+    border-color: #2a4a6a;
+    background: rgba(20, 32, 48, 0.8);
+    transform: translateY(-4px);
+    box-shadow: 0 8px 30px #00000066, 0 0 40px #2a4a6a33;
+  }
+  .choice .icon {
+    width: 64px;
+    height: 64px;
+    position: relative;
+  }
+  .choice .name {
+    font-size: 16px;
+    letter-spacing: 6px;
+    color: #e8e4d8;
+  }
+  .choice .desc {
+    font-size: 11px;
+    letter-spacing: 2px;
+    color: #3a5a7a;
+  }
+  /* 单人图标：一个青色小方块 + 光晕 */
+  .icon.solo::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 16px;
+    height: 16px;
+    transform: translate(-50%, -50%);
+    background: #6ad8ff;
+    box-shadow: 0 0 24px #6ad8ff, 0 0 40px #2a9ad8;
+    border-radius: 2px;
+  }
+  .icon.solo::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: radial-gradient(circle, #6ad8ff22 0%, transparent 70%);
+  }
+  /* 双人图标：两个小方块，一青一橙 */
+  .icon.duo::before,
+  .icon.duo::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    width: 14px;
+    height: 14px;
+    transform: translateY(-50%);
+    border-radius: 2px;
+  }
+  .icon.duo::before {
+    left: 8px;
+    background: #6ad8ff;
+    box-shadow: 0 0 16px #6ad8ff, 0 0 24px #2a9ad8;
+  }
+  .icon.duo::after {
+    right: 8px;
+    background: #ffb060;
+    box-shadow: 0 0 16px #ffb060, 0 0 24px #ff8a2a;
+  }
+  .footer {
+    position: fixed;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    color: #1a2a3a;
+    font-size: 11px;
+    letter-spacing: 3px;
+    z-index: 1;
+  }
+  @media (max-width: 520px) {
+    .title h1 { font-size: 30px; letter-spacing: 8px; }
+    .choices { flex-direction: column; gap: 20px; }
+    .choice { padding: 24px 48px; min-width: 200px; }
+  }
+</style>
+</head>
+<body>
+  <div class="title">
+    <h1>暗黑迷宫</h1>
+    <p>选 择 模 式</p>
+  </div>
+
+  <div class="choices">
+    <a class="choice" href="/maze/solo.html">
+      <div class="icon solo"></div>
+      <div class="name">单 人</div>
+      <div class="desc">寻找信号塔</div>
+    </a>
+    <a class="choice" href="/maze/duo.html">
+      <div class="icon duo"></div>
+      <div class="name">双 人</div>
+      <div class="desc">一起探索 · 小心陷阱</div>
+    </a>
+  </div>
+
+  <div class="footer">zhaoze2014.github.io/maze</div>
+</body>
+</html>
